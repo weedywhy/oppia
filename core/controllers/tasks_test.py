@@ -1044,6 +1044,7 @@ class TasksTests(test_utils.EmailTestBase):
             b'The payload must contain a cloud_task_model_id attribute.',
             response.body,
         )
+
     def test_should_raise_error_for_nonexistent_cloud_task_run_model(
         self,
     ) -> None:
@@ -1073,6 +1074,7 @@ class TasksTests(test_utils.EmailTestBase):
             response.body,
         )
         self.assertNotIn(b'AssertionError', response.body)
+
     def test_should_raise_error_if_cloud_task_model_missing_after_task(
         self,
     ) -> None:
