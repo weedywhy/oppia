@@ -498,9 +498,7 @@ class DeferredTasksHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
             # its status immediately. Instead, wait until all child processes
             # have completed. The final status will be set at the end of the
             # parent task.
-            if (
-                cloud_task_run_domain_instance.is_voiceover_regeneration_parent_task()
-            ):
+            if cloud_task_run_domain_instance.is_voiceover_regeneration_parent_task():
                 return
 
             updated_cloud_task_run_domain_instance = (
@@ -508,6 +506,21 @@ class DeferredTasksHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
                     cloud_task_model_id
                 )
             )
+            if updated_cloud_task_run_domain_instance is not None:
+                if (
+                    updated_cloud_task_run_domain_instance.latest_job_state
+                    == 'PERMANENTLY_FAILED'
+                ):
+                    # If the task has permanently failed during its execution,
+                    # we do not update its state to SUCCEEDED.
+                    return
+
+                updated_cloud_task_run_domain_instance.latest_job_state = (
+                    'SUCCEEDED'
+                )
+                taskqueue_services.update_cloud_task_run_model(
+                    updated_cloud_task_run_domain_instance
+                )
         except Exception as e:
             # The maximum number of retries is enforced only for voiceover
             # regeneration tasks, as these depend on a cloud service. Retrying
@@ -549,15 +562,4 @@ class DeferredTasksHandler(base.BaseHandler[Dict[str, str], Dict[str, str]]):
             )
             logging.error(error_message)
             raise Exception(error_message)
-        if (
-            updated_cloud_task_run_domain_instance.latest_job_state
-            == 'PERMANENTLY_FAILED'
-        ):
-            # If the task has permanently failed during its execution,
-            # we do not update its state to SUCCEEDED.
-            return
-        updated_cloud_task_run_domain_instance.latest_job_state = 'SUCCEEDED'
-        taskqueue_services.update_cloud_task_run_model(
-            updated_cloud_task_run_domain_instance
-        )
         self.render_json({})

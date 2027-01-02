@@ -1123,6 +1123,99 @@ class TasksTests(test_utils.EmailTestBase):
         )
         self.assertNotIn(b'AssertionError', response.body)
 
+    def test_should_record_retry_bookkeeping_when_final_save_fails(
+        self,
+    ) -> None:
+        url = feconf.TASK_URL_DEFERRED
+        csrf_token = self.get_new_csrf_token()
+        headers = {
+            'X-Appengine-QueueName': 'queue',
+            'X-Appengine-TaskName': 'None',
+            'X-AppEngine-Fake-Is-Admin': '1',
+        }
+        new_model_id = 'cloud_task_model_id'
+        task_name = (
+            'projects/dev-project-id/locations/us-central/'
+            'queues/test_queue_name/tasks/%s' % uuid.uuid4().hex
+        )
+        function_id = 'delete_exps_from_user_models'
+        payload = {
+            'fn_identifier': function_id,
+            'cloud_task_model_id': new_model_id,
+            'args': [['exp1', 'exp2']],
+            'kwargs': {},
+        }
+        taskqueue_services.create_new_cloud_task_model(
+            new_model_id, task_name, function_id
+        )
+        original_update = taskqueue_services.update_cloud_task_run_model
+
+        def fail_final_save(
+            cloud_task_run: cloud_task_domain.CloudTaskRun,
+        ) -> None:
+            if cloud_task_run.latest_job_state == 'SUCCEEDED':
+                raise RuntimeError('Datastore write failed on final save')
+            original_update(cloud_task_run)
+
+        with self.swap(
+            taskqueue_services,
+            'update_cloud_task_run_model',
+            fail_final_save,
+        ):
+            response = self.post_task(
+                url,
+                payload,
+                expect_errors=True,
+                expected_status_int=500,
+                csrf_token=csrf_token,
+                headers=headers,
+            )
+
+        self.assertIn(
+            b'Error running deferred task: '
+            b'Datastore write failed on final save',
+            response.body,
+        )
+        failed_model = taskqueue_services.get_cloud_task_run_by_model_id(
+            new_model_id
+        )
+        assert failed_model is not None
+        self.assertEqual(
+            failed_model.latest_job_state, 'FAILED_AND_AWAITING_RETRY'
+        )
+        self.assertEqual(failed_model.current_retry_attempt, 1)
+        self.assertEqual(
+            len(failed_model.exception_messages_for_failed_runs), 1
+        )
+        self.assertIn(
+            'Datastore write failed on final save',
+            failed_model.exception_messages_for_failed_runs[0],
+        )
+
+        # Retry succeeds and preserves prior failure bookkeeping.
+        retry_response = self.post_task(
+            url,
+            payload,
+            expect_errors=False,
+            expected_status_int=200,
+            csrf_token=self.get_new_csrf_token(),
+            headers=headers,
+        )
+        self.assertEqual(retry_response.status_int, 200)
+        succeeded_model = taskqueue_services.get_cloud_task_run_by_model_id(
+            new_model_id
+        )
+        assert succeeded_model is not None
+        self.assertEqual(succeeded_model.latest_job_state, 'SUCCEEDED')
+        self.assertEqual(succeeded_model.current_retry_attempt, 1)
+        self.assertEqual(
+            len(succeeded_model.exception_messages_for_failed_runs), 1
+        )
+        self.assertIn(
+            'Datastore write failed on final save',
+            succeeded_model.exception_messages_for_failed_runs[0],
+        )
+
     def test_should_raise_error_for_invalid_function_id(self) -> None:
         url = feconf.TASK_URL_DEFERRED
         csrf_token = self.get_new_csrf_token()
